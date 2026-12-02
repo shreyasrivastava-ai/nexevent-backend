@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime, timedelta
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Optional, Union
 
 import pymongo
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
@@ -252,6 +252,20 @@ class GoogleFormSyncRequest(BaseModel):
     rollNumber: int = Field(..., gt=0)
     erp: str = Field(..., min_length=4, max_length=32)
     response_id: str = Field(..., description="Google Form response ID for idempotency")
+
+    @field_validator("erp", mode="before")
+    @classmethod
+    def _norm_erp(cls, v):
+        return v.strip().upper() if isinstance(v, str) else v
+
+
+class UniversalGoogleFormSyncRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event_id: str = Field(..., description="The ID of the event")
+    rollNumber: int = Field(..., gt=0)
+    erp: str = Field(..., min_length=4, max_length=32)
+    response_id: str = Field(..., description="Google Form response ID for idempotency")
+    custom_answers: Optional[dict] = Field(default_factory=dict)
 
     @field_validator("erp", mode="before")
     @classmethod
@@ -981,7 +995,7 @@ async def register_for_event(
     return EventResponse.model_validate(result)
 
 
-async def _process_google_form_sync(event_id: str, payload: GoogleFormSyncRequest):
+async def _process_google_form_sync(event_id: str, payload: Union[GoogleFormSyncRequest, UniversalGoogleFormSyncRequest]):
     """
     Background worker for Google Form webhooks.
     Runs asynchronously so Apps Script never times out.
@@ -1021,7 +1035,8 @@ async def _process_google_form_sync(event_id: str, payload: GoogleFormSyncReques
             reg_doc = RegistrationSubSchema(
                 eventId=oid,
                 studentId=student_id,
-                idempotency_key=payload.response_id
+                idempotency_key=payload.response_id,
+                custom_answers=getattr(payload, "custom_answers", {})
             )
             await registrations_collection().insert_one(reg_doc.model_dump(by_alias=True))
         except pymongo.errors.DuplicateKeyError:
@@ -1055,10 +1070,26 @@ async def google_form_sync(
     background_tasks: BackgroundTasks,
 ):
     """
-    Receives webhooks from Google Apps Script.
-    Instantly returns 202 Accepted and processes ERP validation in the background.
+    Receives webhooks from Google Apps Script (Legacy endpoint).
     """
     background_tasks.add_task(_process_google_form_sync, event_id, payload)
+    
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={"status": "accepted", "message": "Webhook queued for processing."}
+    )
+
+
+@router.post("/sync-universal", status_code=status.HTTP_202_ACCEPTED)
+async def google_form_sync_universal(
+    payload: UniversalGoogleFormSyncRequest,
+    background_tasks: BackgroundTasks,
+):
+    """
+    Receives webhooks from the Master Google Form (Universal endpoint).
+    Extracts the event_id from the JSON body instead of the URL path.
+    """
+    background_tasks.add_task(_process_google_form_sync, payload.event_id, payload)
     
     return JSONResponse(
         status_code=status.HTTP_202_ACCEPTED,

@@ -147,7 +147,7 @@ class EventApproval(MongoBaseModel):
         return self
 
 
-# --- NEW: Track Idempotency for Google Webhooks ---
+# --- Track Idempotency for Google Webhooks ---
 class RegistrationSubSchema(MongoBaseModel):
     """Schema for tracking individual registrations with idempotency."""
     eventId: PyObjectId
@@ -155,6 +155,10 @@ class RegistrationSubSchema(MongoBaseModel):
     idempotency_key: Optional[str] = Field(
         default=None, 
         description="Google Form response_id to prevent duplicate RSVPs."
+    )
+    custom_answers: Optional[dict] = Field(
+        default_factory=dict,
+        description="Stores dynamic event-specific questions from the Google Form."
     )
     createdAt: datetime = Field(default_factory=utc_now)
 
